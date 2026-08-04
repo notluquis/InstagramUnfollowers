@@ -1,6 +1,6 @@
 import React, { ChangeEvent, useState } from "react";
 import { State } from "../model/state";
-import { assertUnreachable, copyListToClipboard, exportToCSV, exportToJSON, getCurrentPageUnfollowers, getUsersForDisplay } from "../utils/utils";
+import { assertUnreachable, copyListToClipboard, exportToCSV, exportToJSON } from "../utils/utils";
 import { SettingMenu } from "./SettingMenu";
 import { SettingIcon } from "./icons/SettingIcon";
 import { Timings } from "../model/timings";
@@ -11,6 +11,10 @@ interface ToolBarProps {
   isActiveProcess: boolean;
   state: State;
   setState: (state: State) => void;
+  usersForDisplay: readonly UserNode[];
+  pageUsers: readonly UserNode[];
+  selectedIds: ReadonlySet<string>;
+  selectedDisplayedCount: number;
   toggleAllUsers: (e: ChangeEvent<HTMLInputElement>) => void;
   toggleCurrentePageUsers: (e: ChangeEvent<HTMLInputElement>) => void;
   currentTimings: Timings;
@@ -23,6 +27,10 @@ export const Toolbar = ({
   isActiveProcess,
   state,
   setState,
+  usersForDisplay,
+  pageUsers,
+  selectedIds,
+  selectedDisplayedCount,
   toggleAllUsers,
   toggleCurrentePageUsers,
   currentTimings,
@@ -32,6 +40,11 @@ export const Toolbar = ({
 }: ToolBarProps) => {
 
   const [setingMenu, setSettingMenu] = useState(false);
+
+  // Both checkboxes used to recompute the whole display list inline and then run
+  // `displayed.every(u => selected.some(...))` — O(D * S) per render. Now O(page) and O(1).
+  const allDisplayedSelected = usersForDisplay.length > 0 && selectedDisplayedCount === usersForDisplay.length;
+  const allPageSelected = pageUsers.length > 0 && pageUsers.every(u => selectedIds.has(u.id));
 
   return (
     <header className="app-header">
@@ -76,15 +89,7 @@ export const Toolbar = ({
             onClick={() => {
               switch (state.status) {
                 case "scanning":
-                  return copyListToClipboard(
-                    getUsersForDisplay(
-                      state.results,
-                      state.whitelistedResults,
-                      state.currentTab,
-                      state.searchTerm,
-                      state.filter,
-                    ),
-                  );
+                  return copyListToClipboard(usersForDisplay);
                 case "initial":
                 case "unfollowing":
                   return;
@@ -101,7 +106,7 @@ export const Toolbar = ({
             title="Export to JSON"
             onClick={() => {
               if (state.status === "scanning") {
-                exportToJSON(getUsersForDisplay(state.results, state.whitelistedResults, state.currentTab, state.searchTerm, state.filter));
+                exportToJSON(usersForDisplay);
               }
             }}
             disabled={state.status !== "scanning"}
@@ -113,7 +118,7 @@ export const Toolbar = ({
             title="Export to CSV"
             onClick={() => {
               if (state.status === "scanning") {
-                exportToCSV(getUsersForDisplay(state.results, state.whitelistedResults, state.currentTab, state.searchTerm, state.filter));
+                exportToCSV(usersForDisplay);
               }
             }}
             disabled={state.status !== "scanning"}
@@ -162,13 +167,7 @@ export const Toolbar = ({
                 type="checkbox"
                 // Avoid allowing selection while the scan is incomplete and the visible result set is still moving.
                 disabled={state.percentage < 100}
-                checked={
-                  (() => {
-                    const displayed = getUsersForDisplay(state.results, state.whitelistedResults, state.currentTab, state.searchTerm, state.filter);
-                    const pageUsers = getCurrentPageUnfollowers(displayed, state.page);
-                    return pageUsers.length > 0 && pageUsers.every(u => state.selectedResults.some(s => s.id === u.id));
-                  })()
-                }
+                checked={allPageSelected}
                 className="toggle-all-checkbox"
                 onChange={toggleCurrentePageUsers}
               />
@@ -182,18 +181,7 @@ export const Toolbar = ({
                 type="checkbox"
                 // Avoid allowing selection while the scan is incomplete and the visible result set is still moving.
                 disabled={state.percentage < 100}
-                checked={
-                  (() => {
-                    const displayed = getUsersForDisplay(
-                      state.results,
-                      state.whitelistedResults,
-                      state.currentTab,
-                      state.searchTerm,
-                      state.filter,
-                    );
-                    return displayed.length > 0 && displayed.every(u => state.selectedResults.some(s => s.id === u.id));
-                  })()
-                }
+                checked={allDisplayedSelected}
                 className="toggle-all-checkbox"
                 onChange={toggleAllUsers}
               />

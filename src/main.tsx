@@ -1,4 +1,4 @@
-import React, { ChangeEvent, useEffect, useState } from "react";
+import React, { ChangeEvent, useEffect, useMemo, useState } from "react";
 import { render } from "react-dom";
 import "./styles.scss";
 
@@ -9,7 +9,8 @@ import { UserUncheckIcon } from "./components/icons/UserUncheckIcon";
 import { DEFAULT_TIME_BETWEEN_SEARCH_CYCLES,
   DEFAULT_TIME_BETWEEN_UNFOLLOWS,
   DEFAULT_TIME_TO_WAIT_AFTER_FIVE_SEARCH_CYCLES,
-  DEFAULT_TIME_TO_WAIT_AFTER_FIVE_UNFOLLOWS, INSTAGRAM_HOSTNAME } from "./constants/constants";
+  DEFAULT_TIME_TO_WAIT_AFTER_FIVE_UNFOLLOWS, INSTAGRAM_HOSTNAME,
+  MAX_CONSECUTIVE_SCAN_FAILURES, SCAN_RETRY_BASE_DELAY } from "./constants/constants";
 import {
   assertUnreachable,
   getCookie,
@@ -75,6 +76,8 @@ const _getPreviewUsers = (): readonly UserNode[] => [
   _createPreviewUser("12", "lowlight.club", "Owen Voss", { isPrivate: true }),
 ];
 
+const EMPTY_USERS: readonly UserNode[] = [];
+
 // pause
 let scanningPaused = false;
 
@@ -127,6 +130,40 @@ function App() {
     saveTimings(timings);
   }, [timings]);
 
+
+  // The displayed list, the current page and the selected-id set are derived from the same
+  // inputs and were previously recomputed 3x per render (once here-equivalent in Searching,
+  // twice inside the Toolbar `checked` IIFEs). Compute once, pass down.
+  const scanState = state.status === "scanning" ? state : null;
+  const selectedResults = state.status === "initial" ? EMPTY_USERS : state.selectedResults;
+
+  // Deliberately split in three: toggling one checkbox only changes `selectedResults`, so it
+  // must not re-run the filter or the sort over every scanned account.
+  const usersForDisplay = useMemo(
+    () => (scanState === null
+      ? EMPTY_USERS
+      : getUsersForDisplay(scanState.results, scanState.whitelistedResults, scanState.currentTab, scanState.searchTerm, scanState.filter)),
+    // Listed field-by-field on purpose: depending on `scanState` itself would recompute the
+    // filter on every selection change, which is exactly what this memo exists to avoid.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [scanState?.results, scanState?.whitelistedResults, scanState?.currentTab, scanState?.searchTerm, scanState?.filter],
+  );
+  const pageUsers = useMemo(
+    () => getCurrentPageUnfollowers(usersForDisplay, scanState?.page ?? 1),
+    [usersForDisplay, scanState?.page],
+  );
+  const { selectedIds, selectedDisplayedCount } = useMemo(() => {
+    const ids = new Set(selectedResults.map(u => u.id));
+    // Replaces `displayed.every(u => selected.some(s => s.id === u.id))`, which was O(D * S)
+    // and short-circuited later the more users were selected — hence the progressive freeze.
+    let count = 0;
+    for (const user of usersForDisplay) {
+      if (ids.has(user.id)) {
+        count++;
+      }
+    }
+    return { selectedIds: ids, selectedDisplayedCount: count };
+  }, [usersForDisplay, selectedResults]);
 
   let isActiveProcess: boolean;
   switch (state.status) {
@@ -241,63 +278,24 @@ function App() {
     }
   };
 
-  const toggleAllUsers = (e: ChangeEvent<HTMLInputElement>) => {
+  // Add/remove a batch of users to the selection, reusing the already-computed `selectedIds`.
+  const toggleUsers = (checked: boolean, users: readonly UserNode[]) => {
     if (state.status !== "scanning") {
       return;
     }
-    const displayed = getUsersForDisplay(
-      state.results,
-      state.whitelistedResults,
-      state.currentTab,
-      state.searchTerm,
-      state.filter,
-    );
-    if (e.currentTarget.checked) {
-      const currentIds = new Set(state.selectedResults.map(u => u.id));
-      const toAdd = displayed.filter(u => !currentIds.has(u.id));
-      setState({
-        ...state,
-        selectedResults: [...state.selectedResults, ...toAdd],
-      });
+    if (checked) {
+      const toAdd = users.filter(u => !selectedIds.has(u.id));
+      setState({ ...state, selectedResults: [...state.selectedResults, ...toAdd] });
     } else {
-      const displayedIds = new Set(displayed.map(u => u.id));
-      setState({
-        ...state,
-        selectedResults: state.selectedResults.filter(u => !displayedIds.has(u.id)),
-      });
+      const removedIds = new Set(users.map(u => u.id));
+      setState({ ...state, selectedResults: state.selectedResults.filter(u => !removedIds.has(u.id)) });
     }
   };
 
-  // it will work the same as toggleAllUsers, but it will select everyone on the current page.
-  const toggleCurrentePageUsers = (e: ChangeEvent<HTMLInputElement>) => {
-    if (state.status !== "scanning") {
-      return;
-    }
-    const pageUsers = getCurrentPageUnfollowers(
-      getUsersForDisplay(
-        state.results,
-        state.whitelistedResults,
-        state.currentTab,
-        state.searchTerm,
-        state.filter,
-      ),
-      state.page,
-    );
-    if (e.currentTarget.checked) {
-      const currentIds = new Set(state.selectedResults.map(u => u.id));
-      const toAdd = pageUsers.filter(u => !currentIds.has(u.id));
-      setState({
-        ...state,
-        selectedResults: [...state.selectedResults, ...toAdd],
-      });
-    } else {
-      const pageUserIds = new Set(pageUsers.map(u => u.id));
-      setState({
-        ...state,
-        selectedResults: state.selectedResults.filter(u => !pageUserIds.has(u.id)),
-      });
-    }
-  };
+  const toggleAllUsers = (e: ChangeEvent<HTMLInputElement>) => toggleUsers(e.currentTarget.checked, usersForDisplay);
+
+  // Same as toggleAllUsers, but scoped to the current page.
+  const toggleCurrentePageUsers = (e: ChangeEvent<HTMLInputElement>) => toggleUsers(e.currentTarget.checked, pageUsers);
 
   const onWhitelistUpdate = (updatedWhitelist: readonly UserNode[]) => {
     saveWhitelist(updatedWhitelist);
@@ -341,18 +339,37 @@ function App() {
         return;
       }
       const results = [...state.results];
+      const seenIds = new Set(results.map(u => u.id));
       let scrollCycle = 0;
       let url = urlGenerator();
       let hasNext = true;
       let currentFollowedUsersCount = 0;
       let totalFollowedUsersCount = -1;
 
+      let consecutiveFailures = 0;
       while (hasNext) {
         let receivedData: User;
         try {
-          receivedData = (await fetch(url).then(res => res.json())).data.user.edge_follow;
+          const response = await fetch(url);
+          if (!response.ok) {
+            // 401/429/403 means Instagram is throttling or the query hash went stale. The old
+            // code fell into the catch below and `continue`d with no delay, hammering the
+            // endpoint in a tight loop — the fastest way to turn a soft limit into a hard block.
+            throw new Error(`Instagram responded ${response.status}`);
+          }
+          receivedData = (await response.json()).data.user.edge_follow;
+          consecutiveFailures = 0;
         } catch (e) {
-          console.error(e);
+          console.error("scan.fetch", e);
+          consecutiveFailures++;
+          if (consecutiveFailures >= MAX_CONSECUTIVE_SCAN_FAILURES) {
+            setToast({ show: true, text: `Scan stopped after ${consecutiveFailures} failed requests. Wait a while before retrying.` });
+            return;
+          }
+          // Exponential backoff: 5s, 10s, 20s, 40s, 80s.
+          const backoff = SCAN_RETRY_BASE_DELAY * Math.pow(2, consecutiveFailures - 1);
+          setToast({ show: true, text: `Request failed, retrying in ${Math.round(backoff / 1000)}s (${consecutiveFailures}/${MAX_CONSECUTIVE_SCAN_FAILURES})` });
+          await sleep(backoff);
           continue;
         }
 
@@ -362,8 +379,16 @@ function App() {
 
         hasNext = receivedData.page_info.has_next_page;
         url = urlGenerator(receivedData.page_info.end_cursor);
-        currentFollowedUsersCount += receivedData.edges.length;
-        receivedData.edges.forEach(x => results.push(x.node));
+        receivedData.edges.forEach(x => {
+          // Instagram's cursor pagination can hand back a user twice when the list shifts
+          // mid-scan; a duplicate would show up as two rows and be unfollowed twice.
+          if (seenIds.has(x.node.id)) {
+            return;
+          }
+          seenIds.add(x.node.id);
+          results.push(x.node);
+        });
+        currentFollowedUsersCount = results.length;
 
         setState(prevState => {
           if (prevState.status !== "scanning") {
@@ -371,10 +396,17 @@ function App() {
           }
           const newState: State = {
             ...prevState,
-            // Fix: Changed from Math.floor to Math.round to ensure progress reaches 100%
-            // Math.floor would leave progress at 99% when near completion
-            percentage: Math.round((currentFollowedUsersCount / totalFollowedUsersCount) * 100),
-            results,
+            // `count` is Instagram's reported following total; the edges actually returned can
+            // fall short of it (deleted/blocked accounts, dedup above). Trusting the ratio alone
+            // left the bar stuck below 100% forever, which permanently disabled both select-all
+            // checkboxes (they are gated on `percentage < 100`). Force 100% once IG says there
+            // is no next page. Fixes #307, #285, #253, #234, #160, #186, #236.
+            percentage: hasNext
+              ? Math.min(99, Math.round((currentFollowedUsersCount / totalFollowedUsersCount) * 100))
+              : 100,
+            // New array identity per emit: the previous code reused one array across every
+            // setState, so memoised derivations would never see it change.
+            results: [...results],
           };
           return newState;
         });
@@ -501,6 +533,9 @@ function App() {
     case "scanning": {
       markup = <Searching
         state={state}
+        usersForDisplay={usersForDisplay}
+        pageUsers={pageUsers}
+        selectedIds={selectedIds}
         handleScanFilter={handleScanFilter}
         toggleUser={toggleUser}
         pauseScan={pauseScan}
@@ -530,6 +565,10 @@ function App() {
           state={state}
           setState={setState}
           isActiveProcess={isActiveProcess}
+          usersForDisplay={usersForDisplay}
+          pageUsers={pageUsers}
+          selectedIds={selectedIds}
+          selectedDisplayedCount={selectedDisplayedCount}
           toggleAllUsers={toggleAllUsers}
           toggleCurrentePageUsers={toggleCurrentePageUsers}
           setTimings={setTimings}

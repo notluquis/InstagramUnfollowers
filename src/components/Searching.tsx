@@ -1,5 +1,5 @@
 import React from "react";
-import { assertUnreachable, getCurrentPageUnfollowers, getMaxPage, getUsersForDisplay, isWithoutProfilePicture } from "../utils/utils";
+import { assertUnreachable, getMaxPage, isWithoutProfilePicture } from "../utils/utils";
 import { State } from "../model/state";
 import { UserNode } from "../model/user";
 import { WHITELISTED_RESULTS_STORAGE_KEY } from "../constants/constants";
@@ -7,6 +7,9 @@ import { WHITELISTED_RESULTS_STORAGE_KEY } from "../constants/constants";
 
 export interface SearchingProps {
   state: State;
+  usersForDisplay: readonly UserNode[];
+  pageUsers: readonly UserNode[];
+  selectedIds: ReadonlySet<string>;
   setState: (state: State) => void;
   scanningPaused: boolean;
   pauseScan: () => void;
@@ -18,6 +21,9 @@ export interface SearchingProps {
 
 export const Searching = ({
   state,
+  usersForDisplay,
+  pageUsers,
+  selectedIds,
   setState,
   scanningPaused,
   pauseScan,
@@ -30,13 +36,7 @@ export const Searching = ({
     return null;
   }
 
-  const usersForDisplay = getUsersForDisplay(
-    state.results,
-    state.whitelistedResults,
-    state.currentTab,
-    state.searchTerm,
-    state.filter,
-  );
+  const maxPage = getMaxPage(usersForDisplay);
   let currentLetter = "";
 
   const onNewLetter = (firstLetter: string) => {
@@ -105,9 +105,7 @@ export const Searching = ({
             <button
               className="button-secondary"
               onClick={() => {
-                const verifiedUsers = usersForDisplay.filter(u => u.is_verified);
-                const currentIds = new Set(state.selectedResults.map(u => u.id));
-                const toAdd = verifiedUsers.filter(u => !currentIds.has(u.id));
+                const toAdd = usersForDisplay.filter(u => u.is_verified && !selectedIds.has(u.id));
                 setState({ ...state, selectedResults: [...state.selectedResults, ...toAdd] });
               }}
             >
@@ -116,9 +114,7 @@ export const Searching = ({
             <button
               className="button-secondary"
               onClick={() => {
-                const privateUsers = usersForDisplay.filter(u => u.is_private);
-                const currentIds = new Set(state.selectedResults.map(u => u.id));
-                const toAdd = privateUsers.filter(u => !currentIds.has(u.id));
+                const toAdd = usersForDisplay.filter(u => u.is_private && !selectedIds.has(u.id));
                 setState({ ...state, selectedResults: [...state.selectedResults, ...toAdd] });
               }}
             >
@@ -127,9 +123,7 @@ export const Searching = ({
             <button
               className="button-secondary"
               onClick={() => {
-                const noPicUsers = usersForDisplay.filter(u => isWithoutProfilePicture(u));
-                const currentIds = new Set(state.selectedResults.map(u => u.id));
-                const toAdd = noPicUsers.filter(u => !currentIds.has(u.id));
+                const toAdd = usersForDisplay.filter(u => isWithoutProfilePicture(u) && !selectedIds.has(u.id));
                 setState({ ...state, selectedResults: [...state.selectedResults, ...toAdd] });
               }}
             >
@@ -191,11 +185,11 @@ export const Searching = ({
                   ❮
                 </a>
                 <span>
-                  {state.page}/{getMaxPage(usersForDisplay)}
+                  {state.page}/{maxPage}
                 </span>
                 <a
                   onClick={() => {
-                    if (state.page < getMaxPage(usersForDisplay)) {
+                    if (state.page < maxPage) {
                       setState({
                         ...state,
                         page: state.page + 1,
@@ -277,10 +271,12 @@ export const Searching = ({
             Whitelisted
           </button>
         </nav>
-        {getCurrentPageUnfollowers(usersForDisplay, state.page).map(user => {
+        {pageUsers.map(user => {
           const firstLetter = user.username.substring(0, 1).toUpperCase();
           return (
-            <>
+            // Keyed by id so Preact reuses each row's DOM (and its <img>) across re-renders
+            // instead of diffing 50 unkeyed fragments positionally.
+            <React.Fragment key={user.id}>
               {firstLetter !== currentLetter && onNewLetter(firstLetter)}
               <label className="result-item">
                 <div className="flex grow align-center">
@@ -347,12 +343,12 @@ export const Searching = ({
                   <input
                     className="account-checkbox"
                     type="checkbox"
-                    checked={state.selectedResults.indexOf(user) !== -1}
+                    checked={selectedIds.has(user.id)}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => toggleUser(e.currentTarget.checked, user)}
                   />
                 </div>
               </label>
-            </>
+            </React.Fragment>
           );
         })}
       </article>

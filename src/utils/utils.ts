@@ -73,8 +73,12 @@ export function getUsersForDisplay(
   filter: ScanningFilter,
 ): readonly UserNode[] {
   const users: UserNode[] = [];
+  // Set lookup instead of Array.find per result: O(N + W) instead of O(N * W).
+  // At 2k followers with a populated whitelist the linear scan dominated every render.
+  const whitelistedIds = new Set(whitelistedResults.map(user => user.id));
+  const lowerCaseSearchTerm = searchTerm.toLowerCase();
   for (const result of results) {
-    const isWhitelisted = whitelistedResults.find(user => user.id === result.id) !== undefined;
+    const isWhitelisted = whitelistedIds.has(result.id);
     switch (currentTab) {
       case "non_whitelisted":
         if (isWhitelisted) {
@@ -104,11 +108,13 @@ export function getUsersForDisplay(
     if (!filter.showWithOutProfilePicture && isWithoutProfilePicture(result)) {
       continue;
     }
-    const userMatchesSearchTerm =
-      result.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      result.full_name.toLowerCase().includes(searchTerm.toLowerCase());
-    if (searchTerm !== "" && !userMatchesSearchTerm) {
-      continue;
+    if (searchTerm !== "") {
+      const userMatchesSearchTerm =
+        result.username.toLowerCase().includes(lowerCaseSearchTerm) ||
+        result.full_name.toLowerCase().includes(lowerCaseSearchTerm);
+      if (!userMatchesSearchTerm) {
+        continue;
+      }
     }
     users.push(result);
   }
