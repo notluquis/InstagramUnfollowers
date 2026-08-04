@@ -2,6 +2,7 @@
 // Replaces webpack + ts-loader + css-loader + style-loader + sass-loader.
 import * as esbuild from "esbuild";
 import * as sass from "sass-embedded";
+import { transform as lightningcss } from "lightningcss";
 import path from "node:path";
 
 const dev = process.argv.includes("--dev");
@@ -21,8 +22,17 @@ const scssPlugin = {
         style: dev ? "expanded" : "compressed",
         silenceDeprecations: ["import"],
       });
+      // Sass only compresses whitespace. lightningcss also merges rules, shortens values and
+      // drops prefixes the target browsers no longer need. The CSS is ~40% of the bundle the
+      // user pastes by hand, so this is worth a pass.
+      const out = dev ? css : lightningcss({
+        filename: "styles.css",
+        code: Buffer.from(css),
+        minify: true,
+        targets: { safari: 17 << 16, chrome: 120 << 16, firefox: 121 << 16 },
+      }).code.toString();
       return {
-        contents: `const s=document.createElement("style");s.textContent=${JSON.stringify(css)};document.head.appendChild(s);`,
+        contents: `const s=document.createElement("style");s.textContent=${JSON.stringify(out)};document.head.appendChild(s);`,
         loader: "js",
         watchFiles: loadedUrls.filter(u => u.protocol === "file:").map(u => u.pathname),
       };
@@ -40,7 +50,6 @@ const options = {
   minify: !dev,
   sourcemap: dev,
   legalComments: "none",
-  alias: { react: "preact/compat", "react-dom": "preact/compat" },
   plugins: [scssPlugin],
   metafile: true,
   logLevel: "info",

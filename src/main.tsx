@@ -1,5 +1,7 @@
-import React, { ChangeEvent, useEffect, useMemo, useState } from "react";
-import { render } from "react-dom";
+import { render } from "preact";
+import { useEffect, useMemo, useState } from "preact/hooks";
+import type { VNode } from "preact";
+import type { ChangeEvent } from "./preact-types";
 import "./styles.scss";
 
 import { Typename, User, UserNode } from "./model/user";
@@ -561,7 +563,7 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.status]);
 
-  let markup: React.JSX.Element;
+  let markup: VNode;
   switch (state.status) {
     case "initial":
       markup = <NotSearching onScan={onScan}></NotSearching>;

@@ -1,10 +1,10 @@
-import React from "react";
+import type { ChangeEvent } from "../preact-types";
 import { getUnfollowLogForDisplay } from "../utils/utils";
 import { State } from "../model/state";
 
 interface UnfollowingProps {
   state: State;
-  handleUnfollowFilter: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  handleUnfollowFilter: (e: ChangeEvent<HTMLInputElement>) => void;
 
 }
 

@@ -1,4 +1,5 @@
-import React, { useRef, useState } from "react";
+import { useRef, useState } from "preact/hooks";
+import type { ChangeEvent } from "../preact-types";
 import { UserNode } from "../model/user";
 import { exportWhitelist, importWhitelist, clearWhitelist, mergeWhitelists } from "../utils/whitelist-manager";
 
@@ -22,7 +23,7 @@ export const WhitelistManager = ({ whitelistedUsers, onWhitelistUpdate }: Whitel
     fileInputRef.current?.click();
   };
 
-  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
     if (!file) return;
 

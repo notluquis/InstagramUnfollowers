@@ -1,4 +1,4 @@
-import React, { FC } from 'react';
+import type { FC } from "../../preact-types";
 
 export const UserUncheckIcon: FC = () => (
     <svg

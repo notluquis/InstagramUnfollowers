@@ -1,4 +1,5 @@
-import React, { ChangeEvent, useState } from "react";
+import { useState } from "preact/hooks";
+import type { ChangeEvent, CSSProperties } from "../preact-types";
 import { State } from "../model/state";
 import { assertUnreachable, copyListToClipboard, exportToCSV, exportToJSON } from "../utils/utils";
 import { SettingMenu } from "./SettingMenu";
@@ -51,7 +52,7 @@ export const Toolbar = ({
       {isActiveProcess && (
         <div
           className="progressbar"
-          style={{ '--progress-width': `${state.status !== 'initial' ? state.percentage : 0}%` } as React.CSSProperties}
+          style={{ '--progress-width': `${state.status !== 'initial' ? state.percentage : 0}%` } as CSSProperties}
         />
       )}
       <div className="app-header-content">

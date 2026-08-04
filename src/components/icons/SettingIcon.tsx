@@ -1,4 +1,4 @@
-import React, { FC } from "react";
+import type { FC } from "../../preact-types";
 
 export const SettingIcon: FC = () => {
   //THANKS TO https://www.svgrepo.com/svg/13688/settings for the SVG :)

@@ -1,4 +1,5 @@
-import React from "react";
+import { Fragment } from "preact";
+import type { ChangeEvent, FC, MouseEvent } from "../preact-types";
 import { assertUnreachable, getMaxPage, isWithoutProfilePicture } from "../utils/utils";
 import { State } from "../model/state";
 import { UserNode } from "../model/user";
@@ -13,10 +14,10 @@ export interface SearchingProps {
   setState: (state: State) => void;
   scanningPaused: boolean;
   pauseScan: () => void;
-  handleScanFilter: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  handleScanFilter: (e: ChangeEvent<HTMLInputElement>) => void;
   toggleUser: (checked: boolean, user: UserNode) => void;
-  UserCheckIcon: React.FC;
-  UserUncheckIcon: React.FC;
+  UserCheckIcon: FC;
+  UserUncheckIcon: FC;
 }
 
 export const Searching = ({
@@ -276,13 +277,13 @@ export const Searching = ({
           return (
             // Keyed by id so Preact reuses each row's DOM (and its <img>) across re-renders
             // instead of diffing 50 unkeyed fragments positionally.
-            <React.Fragment key={user.id}>
+            <Fragment key={user.id}>
               {firstLetter !== currentLetter && onNewLetter(firstLetter)}
               <label className="result-item">
                 <div className="flex grow align-center">
                   <div
                     className="avatar-container"
-                    onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+                    onClick={(e: MouseEvent<HTMLDivElement>) => {
                       // Prevent selecting result when trying to add to whitelist.
                       e.preventDefault();
                       e.stopPropagation();
@@ -346,11 +347,11 @@ export const Searching = ({
                     className="account-checkbox"
                     type="checkbox"
                     checked={selectedIds.has(user.id)}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => toggleUser(e.currentTarget.checked, user)}
+                    onChange={(e: ChangeEvent<HTMLInputElement>) => toggleUser(e.currentTarget.checked, user)}
                   />
                 </div>
               </label>
-            </React.Fragment>
+            </Fragment>
           );
         })}
       </article>
