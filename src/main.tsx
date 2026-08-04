@@ -61,7 +61,31 @@ const _createPreviewUser = (
   },
 });
 
-const _getPreviewUsers = (): readonly UserNode[] => [
+// Local preview only: `?preview=scanning&count=2000` builds a synthetic result set so the
+// scanning UI can be profiled at real-account scale without touching Instagram.
+const _getSyntheticUsers = (count: number): readonly UserNode[] => {
+  const users: UserNode[] = [];
+  for (let i = 0; i < count; i++) {
+    // Deterministic pseudo-shuffle so usernames are not already sorted.
+    const seed = (i * 7919) % Math.max(count, 1);
+    users.push(_createPreviewUser(String(i), `user_${seed.toString(36)}_${i}`, `Preview User ${i}`, {
+      isPrivate: i % 5 === 0,
+      isVerified: i % 11 === 0,
+      followsViewer: i % 3 === 0,
+    }));
+  }
+  return users;
+};
+
+const _getPreviewUsers = (): readonly UserNode[] => {
+  const count = Number(new URLSearchParams(location.search).get("count"));
+  if (Number.isFinite(count) && count > 0) {
+    return _getSyntheticUsers(count);
+  }
+  return _getStaticPreviewUsers();
+};
+
+const _getStaticPreviewUsers = (): readonly UserNode[] => [
   _createPreviewUser("1", "alina.frames", "Alina Moreno", { isVerified: true }),
   _createPreviewUser("2", "brassandbone", "Theo Walsh", { isPrivate: true }),
   _createPreviewUser("3", "citrus.archive", "Mara Kim", { followsViewer: true }),
@@ -77,6 +101,14 @@ const _getPreviewUsers = (): readonly UserNode[] => [
 ];
 
 const EMPTY_USERS: readonly UserNode[] = [];
+
+const _previewUsers = isLocalPreview ? _getPreviewUsers() : EMPTY_USERS;
+// `?whitelist=N` whitelists the first N previewed accounts, so the cost of the whitelist
+// lookup inside getUsersForDisplay shows up in profiling the way it does on a real account.
+const _previewWhitelist = ((): readonly UserNode[] => {
+  const n = Number(new URLSearchParams(location.search).get("whitelist"));
+  return Number.isFinite(n) && n > 0 ? _previewUsers.slice(0, n) : _previewUsers.slice(10, 12);
+})();
 
 // pause
 let scanningPaused = false;
@@ -96,9 +128,9 @@ function App() {
           searchTerm: "",
           currentTab: "non_whitelisted",
           percentage: 100,
-          results: _getPreviewUsers(),
-          selectedResults: _getPreviewUsers().slice(0, 3),
-          whitelistedResults: _getPreviewUsers().slice(10, 12),
+          results: _previewUsers,
+          selectedResults: _previewUsers.slice(0, 3),
+          whitelistedResults: _previewWhitelist,
           filter: {
             showNonFollowers: true,
             showFollowers: false,
@@ -183,7 +215,7 @@ function App() {
       return;
     }
     if (isLocalPreview) {
-      const previewUsers = _getPreviewUsers();
+      const previewUsers = _previewUsers;
       setState({
         status: "scanning",
         page: 1,
