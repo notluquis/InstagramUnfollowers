@@ -10,7 +10,7 @@ import { DEFAULT_TIME_BETWEEN_SEARCH_CYCLES,
   DEFAULT_TIME_BETWEEN_UNFOLLOWS,
   DEFAULT_TIME_TO_WAIT_AFTER_FIVE_SEARCH_CYCLES,
   DEFAULT_TIME_TO_WAIT_AFTER_FIVE_UNFOLLOWS, INSTAGRAM_HOSTNAME,
-  MAX_CONSECUTIVE_SCAN_FAILURES, SCAN_RETRY_BASE_DELAY } from "./constants/constants";
+  MAX_CONSECUTIVE_SCAN_FAILURES, MAX_CONSECUTIVE_UNFOLLOW_FAILURES, SCAN_RETRY_BASE_DELAY } from "./constants/constants";
 import {
   assertUnreachable,
   getCookie,
@@ -77,14 +77,6 @@ const _getSyntheticUsers = (count: number): readonly UserNode[] => {
   return users;
 };
 
-const _getPreviewUsers = (): readonly UserNode[] => {
-  const count = Number(new URLSearchParams(location.search).get("count"));
-  if (Number.isFinite(count) && count > 0) {
-    return _getSyntheticUsers(count);
-  }
-  return _getStaticPreviewUsers();
-};
-
 const _getStaticPreviewUsers = (): readonly UserNode[] => [
   _createPreviewUser("1", "alina.frames", "Alina Moreno", { isVerified: true }),
   _createPreviewUser("2", "brassandbone", "Theo Walsh", { isPrivate: true }),
@@ -101,6 +93,14 @@ const _getStaticPreviewUsers = (): readonly UserNode[] => [
 ];
 
 const EMPTY_USERS: readonly UserNode[] = [];
+
+const _getPreviewUsers = (): readonly UserNode[] => {
+  const count = Number(new URLSearchParams(location.search).get("count"));
+  if (Number.isFinite(count) && count > 0) {
+    return _getSyntheticUsers(count);
+  }
+  return _getStaticPreviewUsers();
+};
 
 const _previewUsers = isLocalPreview ? _getPreviewUsers() : EMPTY_USERS;
 // `?whitelist=N` whitelists the first N previewed accounts, so the cost of the whitelist
@@ -395,7 +395,10 @@ function App() {
           console.error("scan.fetch", e);
           consecutiveFailures++;
           if (consecutiveFailures >= MAX_CONSECUTIVE_SCAN_FAILURES) {
-            setToast({ show: true, text: `Scan stopped after ${consecutiveFailures} failed requests. Wait a while before retrying.` });
+            setToast({ show: true, text: `Scan stopped after ${consecutiveFailures} failed requests. Wait a while before retrying — the accounts found so far are still selectable.` });
+            // The select-all checkboxes are gated on percentage === 100 so that the visible set
+            // cannot move underneath a selection. The scan has stopped, so it no longer can.
+            setState(prevState => (prevState.status === "scanning" ? { ...prevState, percentage: 100 } : prevState));
             return;
           }
           // Exponential backoff: 5s, 10s, 20s, 40s, 80s.
@@ -488,13 +491,19 @@ function App() {
       }
 
       let counter = 0;
+      let consecutiveFailures = 0;
       for (const user of state.selectedResults) {
         counter += 1;
         // Fix: Changed from Math.floor to Math.round to ensure progress reaches 100%
         // Math.floor would leave progress at 99% when near completion
         const percentage = Math.round((counter / state.selectedResults.length) * 100);
+
+        // `fetch` only rejects on a network error, so a refused unfollow (429, or a 400 with
+        // `feedback_required` when Instagram soft-blocks the account) used to resolve and get
+        // logged as a success — while the loop kept posting into an active block for hours.
+        let unfollowedSuccessfully = false;
         try {
-          await fetch(unfollowUserUrlGenerator(user.id), {
+          const response = await fetch(unfollowUserUrlGenerator(user.id), {
             headers: {
               "content-type": "application/x-www-form-urlencoded",
               "x-csrftoken": csrftoken,
@@ -503,41 +512,39 @@ function App() {
             mode: "cors",
             credentials: "include",
           });
-          setState(prevState => {
-            if (prevState.status !== "unfollowing") {
-              return prevState;
-            }
-            return {
-              ...prevState,
-              percentage,
-              unfollowLog: [
-                ...prevState.unfollowLog,
-                {
-                  user,
-                  unfollowedSuccessfully: true,
-                },
-              ],
-            };
-          });
+          const body = await response.json().catch(() => null);
+          // Instagram answers `{"status":"ok"}`; a soft block answers `{"status":"fail",
+          // "message":"feedback_required"}`, sometimes with a 200.
+          unfollowedSuccessfully = response.ok && (body === null || body.status === "ok");
+          if (!unfollowedSuccessfully) {
+            throw new Error(`Instagram responded ${response.status} ${JSON.stringify(body)}`);
+          }
+          consecutiveFailures = 0;
         } catch (e) {
-          console.error(e);
-          setState(prevState => {
-            if (prevState.status !== "unfollowing") {
-              return prevState;
-            }
-            return {
-              ...prevState,
-              percentage,
-              unfollowLog: [
-                ...prevState.unfollowLog,
-                {
-                  user,
-                  unfollowedSuccessfully: false,
-                },
-              ],
-            };
-          });
+          console.error("unfollow.request", e);
+          consecutiveFailures++;
         }
+
+        setState(prevState => {
+          if (prevState.status !== "unfollowing") {
+            return prevState;
+          }
+          return {
+            ...prevState,
+            percentage,
+            unfollowLog: [...prevState.unfollowLog, { user, unfollowedSuccessfully }],
+          };
+        });
+
+        // Stop rather than keep writing into a block that is not going to lift on its own.
+        if (consecutiveFailures >= MAX_CONSECUTIVE_UNFOLLOW_FAILURES) {
+          setToast({
+            show: true,
+            text: `Stopped after ${consecutiveFailures} failed unfollows in a row. Instagram is likely blocking the action — wait a few hours before resuming.`,
+          });
+          return;
+        }
+
         // If unfollowing the last user in the list, no reason to wait.
         if (user === state.selectedResults[state.selectedResults.length - 1]) {
           break;
