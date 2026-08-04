@@ -50,7 +50,7 @@ if (process.argv.includes("--serve")) {
   const ctx = await esbuild.context(options);
   await ctx.watch();
   const { hosts, port } = await ctx.serve({ servedir: ".", host: "127.0.0.1" });
-  console.log(`\n  preview:  http://${hosts[0]}:${port}/public/preview.html?preview=scanning&count=2000`);
+  console.log(`\n  preview:  http://${hosts[0]}:${port}/preview.html?preview=scanning&count=2000`);
   console.log(`  landing:  http://${hosts[0]}:${port}/public/index.html\n`);
 } else {
   const result = await esbuild.build(options);
