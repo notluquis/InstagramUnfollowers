@@ -33,6 +33,8 @@ jobs:
 
       - name: Update pages
         run: |
+          npm run type-check
+          npm run lint
           npm run build
 
       - name: Setup Pages

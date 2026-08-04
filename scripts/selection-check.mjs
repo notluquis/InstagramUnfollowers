@@ -14,6 +14,10 @@ const js = stripTypeScriptTypes(
 );
 const { getUsersForDisplay, getCurrentPageUnfollowers, getMaxPage } =
   await import("data:text/javascript," + encodeURIComponent(js));
+// The import-stripping above silently drops any real runtime import utils.ts might gain.
+for (const [name, fn] of Object.entries({ getUsersForDisplay, getCurrentPageUnfollowers, getMaxPage })) {
+  assert.equal(typeof fn, "function", `${name} did not load — has utils.ts gained a runtime import?`);
+}
 
 const N = 2000, W = 120, PER_PAGE = 50;
 const mk = i => ({ id:String(i), username:`user_${(i*7919%N).toString(36)}`, full_name:`Full Name ${i}`,

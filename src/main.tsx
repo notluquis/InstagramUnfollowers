@@ -119,29 +119,27 @@ function pauseScan() {
 
 
 function App() {
-  const [state, setState] = useState<State>({
-    ...(
-      isLocalPreview && new URLSearchParams(location.search).get("preview") === "scanning"
-        ? {
-          status: "scanning",
-          page: 1,
-          searchTerm: "",
-          currentTab: "non_whitelisted",
-          percentage: 100,
-          results: _previewUsers,
-          selectedResults: _previewUsers.slice(0, 3),
-          whitelistedResults: _previewWhitelist,
-          filter: {
-            showNonFollowers: true,
-            showFollowers: false,
-            showVerified: true,
-            showPrivate: true,
-            showWithOutProfilePicture: true,
-          },
-        } as State
-        : { status: "initial" as const }
-    ),
-  });
+  const [state, setState] = useState<State>(
+    isLocalPreview && new URLSearchParams(location.search).get("preview") === "scanning"
+      ? {
+        status: "scanning",
+        page: 1,
+        searchTerm: "",
+        currentTab: "non_whitelisted",
+        percentage: 100,
+        results: _previewUsers,
+        selectedResults: _previewUsers.slice(0, 3),
+        whitelistedResults: _previewWhitelist,
+        filter: {
+          showNonFollowers: true,
+          showFollowers: false,
+          showVerified: true,
+          showPrivate: true,
+          showWithOutProfilePicture: true,
+        },
+      }
+      : { status: "initial" },
+  );
 
   const [toast, setToast] = useState<{ readonly show: false } | { readonly show: true; readonly text: string }>({
     show: false,
