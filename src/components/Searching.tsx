@@ -319,8 +319,6 @@ export const Searching = ({
         {pageUsers.map(user => {
           const firstLetter = user.username.substring(0, 1).toUpperCase();
           return (
-            // Keyed by id so Preact reuses each row's DOM (and its <img>) across re-renders
-            // instead of diffing 50 unkeyed fragments positionally.
             <Fragment key={user.id}>
               {firstLetter !== currentLetter && onNewLetter(firstLetter)}
               <label className="result-item">

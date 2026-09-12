@@ -75,23 +75,7 @@ const _createPreviewUser = (
   },
 });
 
-// Local preview only: `?preview=scanning&count=2000` builds a synthetic result set so the
-// scanning UI can be profiled at real-account scale without touching Instagram.
-const _getSyntheticUsers = (count: number): readonly UserNode[] => {
-  const users: UserNode[] = [];
-  for (let i = 0; i < count; i++) {
-    // Deterministic pseudo-shuffle so usernames are not already sorted.
-    const seed = (i * 7919) % Math.max(count, 1);
-    users.push(_createPreviewUser(String(i), `user_${seed.toString(36)}_${i}`, `Preview User ${i}`, {
-      isPrivate: i % 5 === 0,
-      isVerified: i % 11 === 0,
-      followsViewer: i % 3 === 0,
-    }));
-  }
-  return users;
-};
-
-const _getStaticPreviewUsers = (): readonly UserNode[] => [
+const _getPreviewUsers = (): readonly UserNode[] => [
   _createPreviewUser("1", "alina.frames", "Alina Moreno", { isVerified: true }),
   _createPreviewUser("2", "brassandbone", "Theo Walsh", { isPrivate: true }),
   _createPreviewUser("3", "citrus.archive", "Mara Kim", { followsViewer: true }),
@@ -107,24 +91,8 @@ const _getStaticPreviewUsers = (): readonly UserNode[] => [
 ];
 
 const EMPTY_USERS: readonly UserNode[] = [];
-
-const _getPreviewUsers = (): readonly UserNode[] => {
-  const count = Number(new URLSearchParams(location.search).get("count"));
-  if (Number.isFinite(count) && count > 0) {
-    return _getSyntheticUsers(count);
-  }
-  return _getStaticPreviewUsers();
-};
-
 const _previewUsers = isLocalPreview ? _getPreviewUsers() : EMPTY_USERS;
-// `?whitelist=N` whitelists the first N previewed accounts, so the cost of the whitelist
-// lookup inside getUsersForDisplay shows up in profiling the way it does on a real account.
-const _previewWhitelist = ((): readonly UserNode[] => {
-  const n = Number(new URLSearchParams(location.search).get("whitelist"));
-  return Number.isFinite(n) && n > 0 ? _previewUsers.slice(0, n) : _previewUsers.slice(10, 12);
-})();
 
-// pause
 let scanningPaused = false;
 
 function pauseScan() {
@@ -143,7 +111,7 @@ function App() {
         percentage: 100,
         results: _previewUsers,
         selectedResults: _previewUsers.slice(0, 3),
-        whitelistedResults: _previewWhitelist,
+        whitelistedResults: _previewUsers.slice(10, 12),
         filter: {
           showNonFollowers: true,
           showFollowers: false,
@@ -176,38 +144,18 @@ function App() {
   }, [timings]);
 
 
-  // The displayed list, the current page and the selected-id set are derived from the same
-  // inputs and were previously recomputed 3x per render (once here-equivalent in Searching,
-  // twice inside the Toolbar `checked` IIFEs). Compute once, pass down.
   const scanState = state.status === "scanning" ? state : null;
   const selectedResults = state.status === "initial" ? EMPTY_USERS : state.selectedResults;
 
-  // Deliberately split in three: toggling one checkbox only changes `selectedResults`, so it
-  // must not re-run the filter or the sort over every scanned account.
   const usersForDisplay = useMemo(
-    () => (scanState === null
-      ? EMPTY_USERS
-      : getUsersForDisplay(scanState.results, scanState.whitelistedResults, scanState.currentTab, scanState.searchTerm, scanState.filter)),
-    // Listed field-by-field on purpose: depending on `scanState` itself would recompute the
-    // filter on every selection change, which is exactly what this memo exists to avoid.
+    () => scanState === null ? EMPTY_USERS : getUsersForDisplay(scanState.results, scanState.whitelistedResults, scanState.currentTab, scanState.searchTerm, scanState.filter),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [scanState?.results, scanState?.whitelistedResults, scanState?.currentTab, scanState?.searchTerm, scanState?.filter],
   );
-  const pageUsers = useMemo(
-    () => getCurrentPageUnfollowers(usersForDisplay, scanState?.page ?? 1),
-    [usersForDisplay, scanState?.page],
-  );
+  const pageUsers = useMemo(() => getCurrentPageUnfollowers(usersForDisplay, scanState?.page ?? 1), [usersForDisplay, scanState?.page]);
   const { selectedIds, selectedDisplayedCount } = useMemo(() => {
-    const ids = new Set(selectedResults.map(u => u.id));
-    // Replaces `displayed.every(u => selected.some(s => s.id === u.id))`, which was O(D * S)
-    // and short-circuited later the more users were selected — hence the progressive freeze.
-    let count = 0;
-    for (const user of usersForDisplay) {
-      if (ids.has(user.id)) {
-        count++;
-      }
-    }
-    return { selectedIds: ids, selectedDisplayedCount: count };
+    const selectedIds = new Set(selectedResults.map(u => u.id));
+    return { selectedIds, selectedDisplayedCount: usersForDisplay.reduce((count, u) => count + Number(selectedIds.has(u.id)), 0) };
   }, [usersForDisplay, selectedResults]);
 
   let isActiveProcess: boolean;
@@ -323,23 +271,16 @@ function App() {
     }
   };
 
-  // Add/remove a batch of users to the selection, reusing the already-computed `selectedIds`.
   const toggleUsers = (checked: boolean, users: readonly UserNode[]) => {
     if (state.status !== "scanning") {
       return;
     }
-    if (checked) {
-      const toAdd = users.filter(u => !selectedIds.has(u.id));
-      setState({ ...state, selectedResults: [...state.selectedResults, ...toAdd] });
-    } else {
-      const removedIds = new Set(users.map(u => u.id));
-      setState({ ...state, selectedResults: state.selectedResults.filter(u => !removedIds.has(u.id)) });
-    }
+    const ids = new Set(users.map(u => u.id));
+    setState({ ...state, selectedResults: checked ? [...state.selectedResults, ...users.filter(u => !selectedIds.has(u.id))] : state.selectedResults.filter(u => !ids.has(u.id)) });
   };
 
   const toggleAllUsers = (e: ChangeEvent<HTMLInputElement>) => toggleUsers(e.currentTarget.checked, usersForDisplay);
 
-  // Same as toggleAllUsers, but scoped to the current page.
   const toggleCurrentePageUsers = (e: ChangeEvent<HTMLInputElement>) => toggleUsers(e.currentTarget.checked, pageUsers);
 
   const onWhitelistUpdate = (updatedWhitelist: readonly UserNode[]) => {
@@ -582,9 +523,6 @@ function App() {
         // Math.floor would leave progress at 99% when near completion
         const percentage = Math.round((counter / state.selectedResults.length) * 100);
 
-        // `fetch` only rejects on a network error, so a refused unfollow (429, or a 400 with
-        // `feedback_required` when Instagram soft-blocks the account) used to resolve and get
-        // logged as a success — while the loop kept posting into an active block for hours.
         let unfollowedSuccessfully = false;
         try {
           const response = await fetch(unfollowUserUrlGenerator(user.id), {
@@ -597,8 +535,6 @@ function App() {
             credentials: "include",
           });
           const body = await response.json().catch(() => null);
-          // Instagram answers `{"status":"ok"}`; a soft block answers `{"status":"fail",
-          // "message":"feedback_required"}`, sometimes with a 200.
           unfollowedSuccessfully = response.ok && (body === null || body.status === "ok");
           if (!unfollowedSuccessfully) {
             throw new Error(`Instagram responded ${response.status} ${JSON.stringify(body)}`);
@@ -620,7 +556,6 @@ function App() {
           };
         });
 
-        // Stop rather than keep writing into a block that is not going to lift on its own.
         if (consecutiveFailures >= MAX_CONSECUTIVE_UNFOLLOW_FAILURES) {
           setToast({
             show: true,

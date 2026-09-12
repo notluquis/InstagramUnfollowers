@@ -42,8 +42,6 @@ export const Toolbar = ({
 
   const [setingMenu, setSettingMenu] = useState(false);
 
-  // Both checkboxes used to recompute the whole display list inline and then run
-  // `displayed.every(u => selected.some(...))` — O(D * S) per render. Now O(page) and O(1).
   const allDisplayedSelected = usersForDisplay.length > 0 && selectedDisplayedCount === usersForDisplay.length;
   const allPageSelected = pageUsers.length > 0 && pageUsers.every(u => selectedIds.has(u.id));
 

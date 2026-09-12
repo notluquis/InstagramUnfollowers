@@ -18,9 +18,6 @@ export const FOLLOWERS_PAGE_SAFETY_LIMIT = 250;
 export const WHITELISTED_RESULTS_STORAGE_KEY = "iu_whitelisted-results";
 export const TIMINGS_STORAGE_KEY = "iu_timings";
 
-// Give up rather than keep hammering a throttling endpoint.
-export const MAX_CONSECUTIVE_SCAN_FAILURES = 5;
-export const SCAN_RETRY_BASE_DELAY = 5000;
 export const MAX_CONSECUTIVE_UNFOLLOW_FAILURES = 3;
 
 //TIMINGS CONSTANTS

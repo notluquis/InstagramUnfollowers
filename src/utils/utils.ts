@@ -73,8 +73,6 @@ export function getUsersForDisplay(
   filter: ScanningFilter,
 ): readonly UserNode[] {
   const users: UserNode[] = [];
-  // Set lookup instead of Array.find per result: O(N + W) instead of O(N * W).
-  // At 2k followers with a populated whitelist the linear scan dominated every render.
   const whitelistedIds = new Set(whitelistedResults.map(user => user.id));
   const lowerCaseSearchTerm = searchTerm.toLowerCase();
   for (const result of results) {
