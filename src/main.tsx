@@ -4,20 +4,32 @@ import type { VNode } from "preact";
 import type { ChangeEvent } from "./preact-types";
 import "./styles.scss";
 
-import { Typename, User, UserNode } from "./model/user";
+import { Typename, UserNode } from "./model/user";
 import { Toast } from "./components/Toast";
 import { UserCheckIcon } from "./components/icons/UserCheckIcon";
 import { UserUncheckIcon } from "./components/icons/UserUncheckIcon";
-import { DEFAULT_TIME_BETWEEN_SEARCH_CYCLES,
+import {
+  DEFAULT_TIME_BETWEEN_SEARCH_CYCLES,
   DEFAULT_TIME_BETWEEN_UNFOLLOWS,
   DEFAULT_TIME_TO_WAIT_AFTER_FIVE_SEARCH_CYCLES,
-  DEFAULT_TIME_TO_WAIT_AFTER_FIVE_UNFOLLOWS, INSTAGRAM_HOSTNAME,
-  MAX_CONSECUTIVE_SCAN_FAILURES, MAX_CONSECUTIVE_UNFOLLOW_FAILURES, SCAN_RETRY_BASE_DELAY } from "./constants/constants";
+  DEFAULT_TIME_TO_WAIT_AFTER_FIVE_UNFOLLOWS,
+  DEFAULT_USERS_PER_SEARCH_CYCLE,
+  FOLLOWERS_PAGE_SAFETY_LIMIT,
+  FOLLOWING_PAGE_SAFETY_LIMIT,
+  INSTAGRAM_HOSTNAME,
+  MAX_CONSECUTIVE_UNFOLLOW_FAILURES,
+} from "./constants/constants";
 import {
   assertUnreachable,
+  fetchFriendshipsPage,
+  FriendshipsListKind,
   getCookie,
   getCurrentPageUnfollowers,
-  getUsersForDisplay, sleep, unfollowUserUrlGenerator, urlGenerator,
+  getUsersForDisplay,
+  RawFriendshipUser,
+  rawFriendshipUserToUserNode,
+  sleep,
+  unfollowUserUrlGenerator,
 } from "./utils/utils";
 import { NotSearching } from "./components/NotSearching";
 import { State } from "./model/state";
@@ -25,7 +37,7 @@ import { Searching } from "./components/Searching";
 import { Toolbar } from "./components/Toolbar";
 import { Unfollowing } from "./components/Unfollowing";
 import { Timings } from "./model/timings";
-import { loadWhitelist, saveWhitelist, loadTimings, saveTimings } from "./utils/whitelist-manager";
+import { loadTimings, loadWhitelist, saveTimings, saveWhitelist } from "./utils/whitelist-manager";
 
 const LOCAL_PREVIEW_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 const isLocalPreview = LOCAL_PREVIEW_HOSTS.has(location.hostname);
@@ -149,11 +161,12 @@ function App() {
 
   const [timings, setTimings] = useState<Timings>(() => {
     const storedTimings = loadTimings();
-    return storedTimings ?? {
-      timeBetweenSearchCycles: DEFAULT_TIME_BETWEEN_SEARCH_CYCLES,
-      timeToWaitAfterFiveSearchCycles: DEFAULT_TIME_TO_WAIT_AFTER_FIVE_SEARCH_CYCLES,
-      timeBetweenUnfollows: DEFAULT_TIME_BETWEEN_UNFOLLOWS,
-      timeToWaitAfterFiveUnfollows: DEFAULT_TIME_TO_WAIT_AFTER_FIVE_UNFOLLOWS,
+    return {
+      timeBetweenSearchCycles: storedTimings?.timeBetweenSearchCycles ?? DEFAULT_TIME_BETWEEN_SEARCH_CYCLES,
+      timeToWaitAfterFiveSearchCycles: storedTimings?.timeToWaitAfterFiveSearchCycles ?? DEFAULT_TIME_TO_WAIT_AFTER_FIVE_SEARCH_CYCLES,
+      timeBetweenUnfollows: storedTimings?.timeBetweenUnfollows ?? DEFAULT_TIME_BETWEEN_UNFOLLOWS,
+      timeToWaitAfterFiveUnfollows: storedTimings?.timeToWaitAfterFiveUnfollows ?? DEFAULT_TIME_TO_WAIT_AFTER_FIVE_UNFOLLOWS,
+      usersPerSearchCycle: storedTimings?.usersPerSearchCycle ?? DEFAULT_USERS_PER_SEARCH_CYCLE,
     };
   });
 
@@ -366,85 +379,67 @@ function App() {
   }, [isActiveProcess, state]);
 
   useEffect(() => {
-    const scan = async () => {
-      if (state.status !== "scanning" || isLocalPreview) {
-        return;
-      }
-      const results = [...state.results];
-      const seenIds = new Set(results.map(u => u.id));
+    // Instagram's private following/followers endpoints (see
+    // utils/utils.ts) don't expose a reliable total count up front the way
+    // the old GraphQL endpoint did, so we can't compute an exact
+    // percentage. This gives a smooth, ever-increasing estimate within a
+    // phase's share of the progress bar without ever overselling 100%
+    // before the phase is actually done.
+    const estimatePhaseProgress = (usersFetchedSoFar: number): number =>
+      100 * (1 - 1 / (1 + usersFetchedSoFar / 150));
+
+    // Fetches every page of `kind` (following or followers), applying the
+    // same pacing/pause/backoff behavior the original single-endpoint scan
+    // used, and reports progress within [progressRangeStart, progressRangeEnd]
+    // of the overall percentage bar.
+    const fetchList = async (
+      kind: FriendshipsListKind,
+      pageSafetyLimit: number,
+      progressRangeStart: number,
+      progressRangeEnd: number,
+      onPageUsers: (pageUsers: readonly RawFriendshipUser[]) => void,
+    ): Promise<boolean> => {
+      let maxId: string | undefined;
+      let pagesFetched = 0;
       let scrollCycle = 0;
-      let url = urlGenerator();
-      let hasNext = true;
-      let currentFollowedUsersCount = 0;
-      let totalFollowedUsersCount = -1;
+      let totalUsersFetched = 0;
 
-      let consecutiveFailures = 0;
-      while (hasNext) {
-        let receivedData: User;
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+      while (true) {
+        let page;
         try {
-          const response = await fetch(url);
-          if (!response.ok) {
-            // 401/429/403 means Instagram is throttling or the query hash went stale. The old
-            // code fell into the catch below and `continue`d with no delay, hammering the
-            // endpoint in a tight loop — the fastest way to turn a soft limit into a hard block.
-            throw new Error(`Instagram responded ${response.status}`);
-          }
-          receivedData = (await response.json()).data.user.edge_follow;
-          consecutiveFailures = 0;
+          page = await fetchFriendshipsPage(kind, maxId, timings.usersPerSearchCycle);
         } catch (e) {
-          console.error("scan.fetch", e);
-          consecutiveFailures++;
-          if (consecutiveFailures >= MAX_CONSECUTIVE_SCAN_FAILURES) {
-            setToast({ show: true, text: `Scan stopped after ${consecutiveFailures} failed requests. Wait a while before retrying — the accounts found so far are still selectable.` });
-            // The select-all checkboxes are gated on percentage === 100 so that the visible set
-            // cannot move underneath a selection. The scan has stopped, so it no longer can.
-            setState(prevState => (prevState.status === "scanning" ? { ...prevState, percentage: 100 } : prevState));
-            return;
-          }
-          // Exponential backoff: 5s, 10s, 20s, 40s, 80s.
-          const backoff = SCAN_RETRY_BASE_DELAY * Math.pow(2, consecutiveFailures - 1);
-          setToast({ show: true, text: `Request failed, retrying in ${Math.round(backoff / 1000)}s (${consecutiveFailures}/${MAX_CONSECUTIVE_SCAN_FAILURES})` });
-          await sleep(backoff);
-          continue;
+          console.error(`Stopping ${kind} scan early:`, e);
+          return false;
         }
 
-        if (totalFollowedUsersCount === -1) {
-          totalFollowedUsersCount = receivedData.count;
-        }
-
-        hasNext = receivedData.page_info.has_next_page;
-        url = urlGenerator(receivedData.page_info.end_cursor);
-        receivedData.edges.forEach(x => {
-          // Instagram's cursor pagination can hand back a user twice when the list shifts
-          // mid-scan; a duplicate would show up as two rows and be unfollowed twice.
-          if (seenIds.has(x.node.id)) {
-            return;
-          }
-          seenIds.add(x.node.id);
-          results.push(x.node);
-        });
-        currentFollowedUsersCount = results.length;
+        const pageUsers = page.users ?? [];
+        totalUsersFetched += pageUsers.length;
+        onPageUsers(pageUsers);
 
         setState(prevState => {
           if (prevState.status !== "scanning") {
             return prevState;
           }
-          const newState: State = {
+          const rangeSize = progressRangeEnd - progressRangeStart;
+          return {
             ...prevState,
-            // `count` is Instagram's reported following total; the edges actually returned can
-            // fall short of it (deleted/blocked accounts, dedup above). Trusting the ratio alone
-            // left the bar stuck below 100% forever, which permanently disabled both select-all
-            // checkboxes (they are gated on `percentage < 100`). Force 100% once IG says there
-            // is no next page. Fixes #307, #285, #253, #234, #160, #186, #236.
-            percentage: hasNext
-              ? Math.min(99, Math.round((currentFollowedUsersCount / totalFollowedUsersCount) * 100))
-              : 100,
-            // New array identity per emit: the previous code reused one array across every
-            // setState, so memoised derivations would never see it change.
-            results: [...results],
+            percentage: Math.round(progressRangeStart + estimatePhaseProgress(totalUsersFetched) * (rangeSize / 100)),
           };
-          return newState;
         });
+
+        const hasMore = Boolean(page.next_max_id) && page.has_more !== false;
+        if (!hasMore || pageUsers.length === 0) {
+          break;
+        }
+
+        pagesFetched += 1;
+        if (pagesFetched >= pageSafetyLimit) {
+          console.error(`Stopping ${kind} scan early: hit the safety cap of ${pageSafetyLimit} pages with ${totalUsersFetched} users fetched.`);
+          return false;
+        }
+        maxId = page.next_max_id;
 
         // Pause scanning if user requested so.
         while (scanningPaused) {
@@ -458,7 +453,7 @@ function App() {
 
         // Standard delay between cycles
         await sleep(Math.floor(Math.random() * (timings.timeBetweenSearchCycles - timings.timeBetweenSearchCycles * 0.7)) + timings.timeBetweenSearchCycles);
-        
+
         scrollCycle++;
         if (scrollCycle > 6) {
           scrollCycle = 0;
@@ -467,12 +462,101 @@ function App() {
             0,
             timings.timeToWaitAfterFiveSearchCycles + (Math.random() * 10000 - 5000), // +/- 5 seconds
           );
-          setToast({ show: true, text: `Sleeping ${Math.round(longSleepVar / 1000)} seconds to prevent getting temp blocked` });
+          setToast({
+            show: true,
+            text: `Sleeping ${Math.round(longSleepVar / 1000)} seconds to prevent getting temp blocked`,
+          });
           await sleep(longSleepVar);
         }
         setToast({ show: false });
       }
-      setToast({ show: true, text: "Scanning completed!" });
+
+      setState(prevState => {
+        if (prevState.status !== "scanning") {
+          return prevState;
+        }
+        return {
+          ...prevState,
+          percentage: progressRangeEnd,
+        };
+      });
+
+      return true;
+    };
+
+    const scan = async () => {
+      if (state.status !== "scanning" || isLocalPreview) {
+        return;
+      }
+
+      // 1. Fetch all accounts you follow.
+      // We push directly into followingUsers to avoid allocating new arrays on every page.
+      const followingUsers: RawFriendshipUser[] = [];
+      const followingCompleted = await fetchList(
+        "following",
+        FOLLOWING_PAGE_SAFETY_LIMIT,
+        0,
+        45,
+        pageUsers => {
+          followingUsers.push(...pageUsers);
+        },
+      );
+
+      // If following failed completely on the first attempt, don't waste network requests on followers.
+      if (!followingCompleted && followingUsers.length === 0) {
+        setToast({
+          show: true,
+          text: "Scan failed: could not load your following list from Instagram.",
+        });
+        return;
+      }
+
+      // 2. Fetch follower IDs only.
+      // We only store IDs in a Set<string> and discard the rest of the follower objects
+      // immediately to minimize memory usage.
+      const followerIds = new Set<string>();
+      const followersCompleted = await fetchList(
+        "followers",
+        FOLLOWERS_PAGE_SAFETY_LIMIT,
+        45,
+        95,
+        pageUsers => {
+          for (const user of pageUsers) {
+            followerIds.add(String(user.pk_id ?? user.pk));
+          }
+        },
+      );
+
+      const allCompleted = followingCompleted && followersCompleted;
+
+      const results: UserNode[] = followingUsers.map(user =>
+        rawFriendshipUserToUserNode(user, followerIds.has(String(user.pk_id ?? user.pk))),
+      );
+
+      setState(prevState => {
+        if (prevState.status !== "scanning") {
+          return prevState;
+        }
+        return {
+          ...prevState,
+          percentage: allCompleted ? 100 : prevState.percentage,
+          results,
+        };
+      });
+
+      let toastMessage = "Scanning completed!";
+      if (!followingCompleted && !followersCompleted) {
+        toastMessage = `Partial scan: loaded ${followingUsers.length} accounts, but scan was interrupted.`;
+      } else if (!followersCompleted) {
+        toastMessage = "Warning: Followers list was interrupted. Accounts that follow you may appear as non-followers.";
+      } else if (!followingCompleted) {
+        toastMessage = `Partial scan: loaded ${followingUsers.length} followed accounts before scan stopped.`;
+      }
+
+      setToast({
+        show: true,
+        text: toastMessage,
+      });
     };
     scan();
     // Dependency array not entirely legit, but works this way. TODO: Find a way to fix.
@@ -552,7 +636,10 @@ function App() {
         await sleep(Math.floor(Math.random() * (timings.timeBetweenUnfollows * 1.2 - timings.timeBetweenUnfollows)) + timings.timeBetweenUnfollows);
 
         if (counter % 5 === 0) {
-          setToast({ show: true, text: `Sleeping ${timings.timeToWaitAfterFiveUnfollows / 60000 } minutes to prevent getting temp blocked` });
+          setToast({
+            show: true,
+            text: `Sleeping ${timings.timeToWaitAfterFiveUnfollows / 60000} minutes to prevent getting temp blocked`,
+          });
           await sleep(timings.timeToWaitAfterFiveUnfollows);
         }
         setToast({ show: false });
@@ -597,8 +684,10 @@ function App() {
       assertUnreachable(state);
   }
 
+  const showScanWarning = state.status === "scanning" && state.results.length === 0;
+
   return (
-    <main id="main" role="main" className="iu">
+    <main id="main" role="main" className={`iu ${showScanWarning ? "has-scan-warning" : ""}`}>
       <section className="overlay">
         <Toolbar
           state={state}
